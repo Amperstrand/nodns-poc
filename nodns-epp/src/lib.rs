@@ -26,7 +26,9 @@ use std::time::Duration;
 
 use instant_epp::client::RustlsConnector;
 use instant_epp::contact::ContactCheck;
-use instant_epp::domain::{DomainCheck, DomainCreate, DomainDelete, HostInfo, HostObj, Period};
+use instant_epp::domain::{
+    DomainCheck, DomainCreate, DomainDelete, HostInfo, HostObj, Period, PeriodLength,
+};
 use instant_epp::login::Login;
 use instant_epp::EppClient;
 use serde::Deserialize;
@@ -199,8 +201,9 @@ impl EppPool {
         }
 
         let client = guard.as_mut().unwrap();
-        let period =
-            Period::years(period_years as u8).map_err(|e| EppError::Other(e.to_string()))?;
+        let length =
+            PeriodLength::new(period_years as u8).map_err(|e| EppError::Other(e.to_string()))?;
+        let period = Period::Years(length);
 
         let ns_vec: Vec<HostInfo> = nameservers
             .iter()
@@ -349,9 +352,9 @@ impl EppPool {
                         data.list
                             .iter()
                             .map(|cd| DomainCheckResult {
-                                name: cd.inner.id.clone(),
-                                available: cd.inner.available,
-                                reason: cd.inner.reason.clone(),
+                                name: cd.name.value.clone(),
+                                available: cd.name.available,
+                                reason: cd.reason.as_ref().map(|r| r.value.clone()),
                             })
                             .collect()
                     })
@@ -416,7 +419,7 @@ impl EppPool {
                 }
                 let results = response
                     .res_data()
-                    .map(|data| data.list.iter().map(|cc| cc.inner.available).collect())
+                    .map(|data| data.list.iter().map(|cc| cc.id.available).collect())
                     .unwrap_or_default();
                 Ok(results)
             }
@@ -441,6 +444,12 @@ fn map_epp_error(e: instant_epp::Error) -> EppError {
         instant_epp::Error::Timeout => EppError::Timeout,
         instant_epp::Error::Xml(e) => EppError::XmlError(e.to_string()),
         instant_epp::Error::Other(e) => EppError::Other(e.to_string()),
+        instant_epp::Error::ResponseTooLarge { expected, max } => EppError::Other(format!(
+            "EPP response too large: expected {expected} bytes, max {max}"
+        )),
+        // `instant_epp::Error` is `#[non_exhaustive]` since 0.5: a variant added later is
+        // reported through `Other`, never by a panic.
+        e => EppError::Other(e.to_string()),
     }
 }
 
