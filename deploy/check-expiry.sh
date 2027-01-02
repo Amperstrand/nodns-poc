@@ -24,9 +24,23 @@ if [ "${1:-}" = "--update" ]; then
 fi
 
 # --- Query RDAP for actual domain expiry ---
-echo "[check-expiry] Querying RDAP for ${DOMAIN}..."
+# RDAP for the zone is served through a public redirector (rdap.org) by the registry's own server, and both
+# answer 429 "Too Many Requests" under load: on 2027-01-02 every Build + Deploy run on main failed here, one
+# request each time. Ask a few times with a pause, and on failure say what was answered instead of only
+# "could not query".
+RDAP_ATTEMPTS="${RDAP_ATTEMPTS:-8}"
+RDAP_PAUSE="${RDAP_PAUSE:-10}"
 
-ACTUAL_EXPIRY=$(curl -sL "$RDAP_URL" 2>/dev/null | python3 -c "
+echo "[check-expiry] Querying RDAP for ${DOMAIN}..."
+ACTUAL_EXPIRY=""
+HTTP_CODE="000"
+ANSWER=""
+attempt=1
+while [ "$attempt" -le "$RDAP_ATTEMPTS" ]; do
+    RESPONSE="$(curl -sL -w '\n%{http_code}' "$RDAP_URL" 2>/dev/null || printf '\n000')"
+    HTTP_CODE="${RESPONSE##*$'\n'}"
+    ANSWER="${RESPONSE%$'\n'*}"
+    ACTUAL_EXPIRY="$(printf '%s\n' "$ANSWER" | python3 -c "
 import json, sys
 data = json.load(sys.stdin)
 for event in data.get('events', []):
@@ -35,11 +49,23 @@ for event in data.get('events', []):
         sys.exit(0)
 print('ERROR: No expiration event in RDAP response', file=sys.stderr)
 sys.exit(1)
-" 2>/dev/null) || {
-    echo "[check-expiry] FAILED: Could not query RDAP for ${DOMAIN}"
+" 2>/dev/null || true)"
+    if [ -n "$ACTUAL_EXPIRY" ]; then
+        break
+    fi
+    if [ "$attempt" -lt "$RDAP_ATTEMPTS" ]; then
+        echo "[check-expiry] attempt ${attempt}/${RDAP_ATTEMPTS}: HTTP ${HTTP_CODE}, no expiration event — asking again in ${RDAP_PAUSE}s"
+        sleep "$RDAP_PAUSE"
+    fi
+    attempt=$((attempt + 1))
+done
+
+if [ -z "$ACTUAL_EXPIRY" ]; then
+    echo "[check-expiry] FAILED: Could not query RDAP for ${DOMAIN} (${RDAP_ATTEMPTS} attempts)"
     echo "[check-expiry] URL: ${RDAP_URL}"
+    echo "[check-expiry] Last answer: HTTP ${HTTP_CODE} $(printf '%s' "$ANSWER" | tr '\n' ' ' | cut -c1-200)"
     exit 2
-}
+fi
 
 echo "[check-expiry] RDAP expiry:   ${ACTUAL_EXPIRY}"
 
